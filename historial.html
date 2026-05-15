@@ -5,38 +5,94 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Historial de Reportes - ENERGEX</title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
   <style>
     body { background: #f4f6f9; padding: 20px; font-family: 'Segoe UI', sans-serif; }
     .card { box-shadow: 0 2px 5px rgba(0,0,0,0.1); margin-bottom: 10px; border-left: 4px solid #003366; }
     .card-header { background: #003366; color: white; font-weight: 600; }
     .badge-success { background: #28a745; }
     .search-box { margin-bottom: 20px; }
+    
+    .detalle-section { 
+      background: white; padding: 15px; margin-bottom: 10px; border-radius: 5px; border: 1px solid #ddd;
+    }
+    .detalle-section h5 { 
+      color: #003366; border-bottom: 2px solid #003366; padding-bottom: 5px; margin-bottom: 10px;
+    }
+    .foto-grid { 
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin: 10px 0;
+    }
+    .foto-container { 
+      text-align: center; border: 1px solid #ddd; padding: 10px; border-radius: 5px;
+    }
+    .foto-container img { 
+      max-width: 100%; height: 120px; object-fit: cover; border-radius: 5px;
+    }
+    .foto-container small { display: block; margin-top: 5px; color: #666; }
+    .firma-container { 
+      border: 1px solid #333; padding: 10px; margin: 10px 0; text-align: center;
+    }
+    .firma-container img { max-width: 250px; height: auto; border: 1px solid #ddd; }
+    .btn-ver { background: #007bff; color: white; }
+    .btn-exportar { background: #28a745; color: white; }
+    .modal-header { background: #003366; color: white; }
+    .modal-body { max-height: 70vh; overflow-y: auto; }
+    #loadingOverlay {
+      position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+      background: rgba(0,0,0,0.7); display: none; justify-content: center;
+      align-items: center; z-index: 9999;
+    }
+    #loadingOverlay.show { display: flex; }
+    .spinner {
+      border: 4px solid #f3f3f3; border-top: 4px solid #003366;
+      border-radius: 50%; width: 50px; height: 50px; animation: spin 1s linear infinite;
+    }
+    @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
   </style>
 </head>
 <body>
+  <div id="loadingOverlay">
+    <div class="spinner"></div>
+  </div>
+
   <div class="container">
     <div class="d-flex justify-content-between align-items-center mb-4">
       <h2>📋 Historial de Reportes UPS</h2>
       <a href="index.html" class="btn btn-primary">➕ Nuevo Reporte</a>
     </div>
     
-    <!-- Buscador -->
     <div class="search-box">
       <input type="text" id="searchInput" class="form-control" placeholder="🔍 Buscar por Cliente, OT, Técnico o Fecha...">
     </div>
 
-    <!-- Lista de Reportes -->
     <div id="lista-reportes">
       <div class="text-center text-muted">Cargando reportes...</div>
     </div>
   </div>
 
-  <!-- Firebase SDKs -->
+  <!-- Modal -->
+  <div class="modal fade" id="detalleModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title">📄 Detalle del Reporte</h5>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body" id="modalBody"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cerrar</button>
+          <button type="button" class="btn btn-success" onclick="exportarDetallePDF()">🖨️ Exportar PDF</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-storage-compat.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
   
   <script>
-    // MISMA CONFIGURACIÓN QUE EN INDEX.HTML
     const firebaseConfig = {
       apiKey: "AIzaSyC5kyzNHKSBrt-Hnk42OkwfiIpEnCozBjg",
       authDomain: "reportes-energex.firebaseapp.com",
@@ -44,20 +100,21 @@
       storageBucket: "reportes-energex.firebasestorage.app",
       messagingSenderId: "696682677139",
       appId: "1:696682677139:web:ae50faa87197d8b56e9e66",
-      measurementId: "G-B7VCY4HV80" 
+      measurementId: "G-B7VCY4HV80"
     };
     firebase.initializeApp(firebaseConfig);
     const db = firebase.firestore();
+    const storage = firebase.storage();
 
-    let todosLosReportes = [];
+    let reporteActual = null;
+    let modal;
 
-    // Cargar reportes de Firebase
     db.collection("reportes").orderBy("timestamp", "desc").get().then(snapshot => {
-      todosLosReportes = snapshot.docs.map(doc => ({id: doc.id, ...doc.data()}));
-      mostrarReportes(todosLosReportes);
+      const reportes = snapshot.docs.map(doc => ({id: doc.id, ...doc.data()}));
+      mostrarReportes(reportes);
     }).catch(error => {
       document.getElementById('lista-reportes').innerHTML = 
-        `<div class="alert alert-danger">Error al cargar: ${error.message}<br><small>Verifica que Firestore esté en "Modo de prueba"</small></div>`;
+        `<div class="alert alert-danger">Error: ${error.message}</div>`;
     });
 
     function mostrarReportes(reportes) {
@@ -65,12 +122,13 @@
       contenedor.innerHTML = '';
       
       if(reportes.length === 0) {
-        contenedor.innerHTML = '<p class="text-center text-muted">No hay reportes guardados aún.</p>';
+        contenedor.innerHTML = '<p class="text-center text-muted">No hay reportes.</p>';
         return;
       }
 
       reportes.forEach(r => {
         const fecha = r.fechaString || (r.timestamp?.toDate ? r.timestamp.toDate().toLocaleDateString('es-CO') : 'N/A');
+        const hora = r.timestamp?.toDate ? r.timestamp.toDate().toLocaleTimeString('es-CO', {hour: '2-digit', minute:'2-digit'}) : 'N/A';
         const html = `
           <div class="col-md-12">
             <div class="card">
@@ -79,14 +137,15 @@
                   <div>
                     <h5 class="mb-1">👤 ${r.cliente || 'Sin Cliente'}</h5>
                     <p class="mb-1 text-muted small">
-                      📅 ${fecha} | 🔧 OT: ${r.ot || 'N/A'} | 👨‍🔧 ${r.nom_tec || 'N/A'}<br>
-                      📍 ${r.ciudad || ''} | 📧 ${r.email || ''}
+                      📅 ${fecha} ${hora} | 🔧 OT: ${r.ot || 'N/A'} | 👨‍🔧 ${r.nom_tec || 'N/A'}<br>
+                      📍 ${r.ciudad || ''} | 🏢 ${r.marca || ''} ${r.modelo || ''}
                     </p>
-                    ${r.descripcion_op ? `<p class="mb-0 small"><strong>Nota:</strong> ${r.descripcion_op.substring(0,100)}${r.descripcion_op.length>100?'...':''}</p>` : ''}
+                    ${r.fotos && Object.keys(r.fotos).length > 0 ? '<span class="badge bg-info">📷 ' + Object.keys(r.fotos).length + ' fotos</span> ' : ''}
+                    ${r.firmas && Object.keys(r.firmas).length > 0 ? '<span class="badge bg-success">✍️ Firmas</span>' : ''}
                   </div>
                   <div class="text-end">
-                    <button class="btn btn-sm btn-outline-primary mb-1" onclick="verDetalle('${r.id}')">👁 Ver</button><br>
-                    <a href="index.html" class="btn btn-sm btn-outline-secondary">📤 Exportar</a>
+                    <button class="btn btn-sm btn-ver mb-2" onclick="verDetalle('${r.id}')">👁 Ver</button><br>
+                    <button class="btn btn-sm btn-exportar" onclick="exportarDesdeLista('${r.id}')">📥 PDF</button>
                   </div>
                 </div>
               </div>
@@ -97,23 +156,155 @@
       });
     }
 
-    // Buscador en tiempo real
     document.getElementById('searchInput').addEventListener('keyup', (e) => {
       const termino = e.target.value.toLowerCase();
-      const filtrados = todosLosReportes.filter(r => 
-        (r.cliente && r.cliente.toLowerCase().includes(termino)) ||
-        (r.ot && r.ot.toLowerCase().includes(termino)) ||
-        (r.nom_tec && r.nom_tec.toLowerCase().includes(termino)) ||
-        (r.fechaString && r.fechaString.toLowerCase().includes(termino)) ||
-        (r.ciudad && r.ciudad.toLowerCase().includes(termino))
-      );
-      mostrarReportes(filtrados);
+      db.collection("reportes").orderBy("timestamp", "desc").get().then(snapshot => {
+        const reportes = snapshot.docs.map(doc => ({id: doc.id, ...doc.data()}));
+        const filtrados = reportes.filter(r => 
+          (r.cliente && r.cliente.toLowerCase().includes(termino)) ||
+          (r.ot && r.ot.toLowerCase().includes(termino)) ||
+          (r.nom_tec && r.nom_tec.toLowerCase().includes(termino))
+        );
+        mostrarReportes(filtrados);
+      });
     });
 
-    function verDetalle(id) {
-      // Aquí podrías abrir un modal o redirigir a una vista de detalle
-      alert("ID del reporte: " + id + "\n\nPara ver el PDF completo, genera uno nuevo con los mismos datos o implementa una vista de detalle.");
+    async function verDetalle(id) {
+      document.getElementById('loadingOverlay').classList.add('show');
+      const doc = await db.collection("reportes").doc(id).get();
+      document.getElementById('loadingOverlay').classList.remove('show');
+      
+      if (doc.exists) {
+        reporteActual = {id: doc.id, ...doc.data()};
+        mostrarDetalleModal(reporteActual);
+        modal = new bootstrap.Modal(document.getElementById('detalleModal'));
+        modal.show();
+      }
     }
+
+    function mostrarDetalleModal(r) {
+      const modalBody = document.getElementById('modalBody');
+      const fecha = r.fechaString || (r.timestamp?.toDate ? r.timestamp.toDate().toLocaleDateString('es-CO') : 'N/A');
+      
+      let html = `
+        <div id="contenidoPDF">
+          <div class="text-center mb-3">
+            <h4>ENERGEX S.A.</h4>
+            <h5>INFORME TÉCNICO UPS</h5>
+            <p class="text-muted">FRST-031 | ${fecha}</p>
+          </div>
+          
+          <div class="detalle-section">
+            <h5>📋 Cliente</h5>
+            <div class="row">
+              <div class="col-md-6"><strong>Cliente:</strong> ${r.cliente || 'N/A'}</div>
+              <div class="col-md-6"><strong>OT:</strong> ${r.ot || 'N/A'}</div>
+              <div class="col-md-12"><strong>Email:</strong> ${r.email || 'N/A'}</div>
+            </div>
+          </div>
+          
+          <div class="detalle-section">
+            <h5>🔌 Equipo</h5>
+            <div class="row">
+              <div class="col-md-4"><strong>Marca:</strong> ${r.marca || 'N/A'}</div>
+              <div class="col-md-4"><strong>Modelo:</strong> ${r.modelo || 'N/A'}</div>
+              <div class="col-md-4"><strong>Capacidad:</strong> ${r.capacidad || 'N/A'}</div>
+            </div>
+          </div>
+      `;
+      
+      // Fotos
+      if (r.fotos && Object.keys(r.fotos).length > 0) {
+        html += `
+          <div class="detalle-section">
+            <h5>📷 Registro Fotográfico</h5>
+            <div class="foto-grid">
+        `;
+        
+        const categorias = {
+          'antes1': '📸 Antes - Foto 1',
+          'antes2': '📸 Antes - Foto 2',
+          'duran1': '🔧 Durante - Foto 1',
+          'duran2': '🔧 Durante - Foto 2',
+          'desp1': '✅ Después - Foto 1',
+          'desp2': '✅ Después - Foto 2'
+        };
+        
+        Object.entries(categorias).forEach(([key, label]) => {
+          if (r.fotos[key]) {
+            html += `
+              <div class="foto-container">
+                <img src="${r.fotos[key]}" alt="${label}">
+                <small>${label}</small>
+              </div>
+            `;
+          }
+        });
+        
+        html += `</div></div>`;
+      }
+      
+      // Firmas
+      if (r.firmas && (r.firmas.sig_tec || r.firmas.sig_cli)) {
+        html += `
+          <div class="detalle-section">
+            <h5>✍️ Firmas</h5>
+            <div class="row">
+              <div class="col-md-6">
+                <div class="firma-container">
+                  <strong>Técnico:</strong><br>
+                  ${r.nom_tec || 'N/A'}<br>
+                  ${r.firmas.sig_tec ? `<img src="${r.firmas.sig_tec}" alt="Firma Técnico">` : '<small>(Sin firma)</small>'}
+                </div>
+              </div>
+              <div class="col-md-6">
+                <div class="firma-container">
+                  <strong>Cliente:</strong><br>
+                  ${r.nom_rec || 'N/A'}<br>
+                  ${r.firmas.sig_cli ? `<img src="${r.firmas.sig_cli}" alt="Firma Cliente">` : '<small>(Sin firma)</small>'}
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+      
+      html += `</div>`;
+      modalBody.innerHTML = html;
+    }
+
+    function exportarDetallePDF() {
+      if (!reporteActual) return;
+      
+      const element = document.getElementById('contenidoPDF');
+      const opt = {
+        margin: 8,
+        filename: `Reporte_${reporteActual.cliente || 'UPS'}_${reporteActual.ot || ''}.pdf`,
+        image: { type: 'jpeg', quality: 0.98 },
+        html2canvas: { scale: 2, useCORS: true },
+        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+      };
+      
+      html2pdf().set(opt).from(element).save();
+    }
+
+    async function exportarDesdeLista(id) {
+      document.getElementById('loadingOverlay').classList.add('show');
+      const doc = await db.collection("reportes").doc(id).get();
+      document.getElementById('loadingOverlay').classList.remove('show');
+      
+      if (doc.exists) {
+        reporteActual = {id: doc.id, ...doc.data()};
+        mostrarDetalleModal(reporteActual);
+        setTimeout(() => {
+          exportarDetallePDF();
+        }, 500);
+      }
+    }
+
+    document.addEventListener('DOMContentLoaded', function() {
+      modal = new bootstrap.Modal(document.getElementById('detalleModal'));
+    });
   </script>
 </body>
 </html>
